@@ -829,7 +829,17 @@
               <option value="Aktif">Aktif Saja</option>
               <option value="Isolir">Isolir / Nonaktif</option>
             </select>
-            <input type="text" id="custSearch" placeholder="Cari ID / nama pelanggan..." oninput="renderCustomerMatrix()" style="max-width: 210px;" />
+            <input
+              type="search"
+              id="custSearch"
+              name="meynet-customer-search"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder="Cari ID / nama pelanggan..."
+              oninput="renderCustomerMatrix()"
+              style="max-width: 210px;"
+            />
           </div>
         </div>
         <div class="matrix-scroll-box" id="matrixScrollBox">
@@ -1224,6 +1234,11 @@
         renderSummary();
         renderDetailTable();
         renderMonthlyRecap();
+
+        // Cegah Chrome mengisi kolom pencarian dengan URL/autofill yang tidak relevan.
+        const customerSearch = document.getElementById('custSearch');
+        if (customerSearch) customerSearch.value = '';
+
         renderCustomerMatrix();
         renderPaymentCheck();
 
