@@ -1224,7 +1224,10 @@
         }
 
         // Seluruh kalkulasi dilakukan di browser. Hanya transaksi AKTIF yang masuk laporan.
-        ALL_TX = (json.data.transactions || []).filter(t => String(t.status || 'AKTIF').toUpperCase() === 'AKTIF');
+        ALL_TX = (json.data.transactions || []).filter(t =>
+  String(t.status || 'AKTIF').toUpperCase() === 'AKTIF' &&
+  String(t.statusLaporan || '').toUpperCase() !== 'DIKECUALIKAN'
+);
         ALL_CUSTOMERS = json.data.customers || [];
         PERIOD_HEADERS = json.data.periodHeaders || [];
 
