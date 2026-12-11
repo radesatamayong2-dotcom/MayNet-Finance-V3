@@ -851,7 +851,7 @@
         <div class="card-header">
           <div>
             <div class="card-title">Tambah Pelanggan Baru ke Database_Pelanggan</div>
-            <div class="card-sub">Otomatis membuat ID MN-xxx, menyalin rumus otomatis, dan muncul di dropdown input iuran</div>
+            <div class="card-sub">Otomatis membuat ID MN-xxx; bulan mulai iuran dipakai untuk menghitung matriks di aplikasi</div>
           </div>
         </div>
         <form onsubmit="submitNewCustomer(event)">
@@ -863,6 +863,10 @@
             <div class="form-group">
               <label for="custTarif">Tarif Bulanan (Rp)</label>
               <input type="text" id="custTarif" inputmode="numeric" value="100.000" oninput="formatRupiahInput(this)" required />
+            </div>
+            <div class="form-group">
+              <label for="custMulaiIuran">Bulan Mulai Iuran</label>
+              <input type="month" id="custMulaiIuran" required />
             </div>
             <div class="form-group">
               <label for="custPenagih">Penagih Utama</label>
@@ -1008,6 +1012,8 @@
       const dd = String(today.getDate()).padStart(2, '0');
       document.getElementById('txTanggal').value = `${yyyy}-${mm}-${dd}`;
       document.getElementById('txBulanTagihan').value = `${yyyy}-${mm}`;
+      const startBilling = document.getElementById('custMulaiIuran');
+      if (startBilling) startBilling.value = `${yyyy}-${mm}`;
 
       selectInputType('pemasukan');
 
@@ -1197,7 +1203,8 @@
           return;
         }
 
-        ALL_TX = json.data.transactions || [];
+        // Seluruh kalkulasi dilakukan di browser. Hanya transaksi AKTIF yang masuk laporan.
+        ALL_TX = (json.data.transactions || []).filter(t => String(t.status || 'AKTIF').toUpperCase() === 'AKTIF');
         ALL_CUSTOMERS = json.data.customers || [];
         PERIOD_HEADERS = json.data.periodHeaders || [];
 
@@ -1210,7 +1217,7 @@
         renderCustomerMatrix();
         renderPaymentCheck();
 
-        statusEl.textContent = `Tersinkron (${ALL_TX.length} transaksi • ${json.data.updatedAt})`;
+        statusEl.textContent = `Tersinkron • ${ALL_TX.length} transaksi aktif • ${ALL_CUSTOMERS.length} pelanggan`; 
       } catch (err) {
         let msg = 'Gagal terhubung ke Google Apps Script';
         if (controller.signal.aborted) {
@@ -1628,6 +1635,7 @@
           } else if (json.record && Number(json.record.row) >= 2) {
             ALL_TX.push({
               id: json.record.id,
+              status: 'AKTIF',
               timestamp: tanggal + ' 10:00:00',
               jenis, nominal, dompet, pelaksana, kategori, keterangan,
               bulan: tanggal.slice(0, 7)
@@ -1642,7 +1650,7 @@
             }
 
             refreshTransactionViews();
-            document.getElementById('syncStatus').textContent = `Tersinkron (${ALL_TX.length} transaksi)`;
+            document.getElementById('syncStatus').textContent = `Tersinkron • ${ALL_TX.length} transaksi aktif`; 
           } else {
             await loadData();
           }
@@ -1882,6 +1890,69 @@
       return null;
     }
 
+    // Mesin perhitungan pelanggan berjalan di browser; Google Sheets hanya menyimpan data mentah.
+    function monthIndexId(token) {
+      const t = String(token || '').toLowerCase().replace(/\./g, '');
+      const map = {
+        januari:1, jan:1, februari:2, feb:2, maret:3, mar:3, april:4, apr:4,
+        mei:5, juni:6, jun:6, juli:7, jul:7, agustus:8, agu:8, agt:8,
+        september:9, sep:9, oktober:10, okt:10, november:11, nov:11,
+        desember:12, des:12
+      };
+      return map[t] || 0;
+    }
+
+    function parseMonthYearToken(monthToken, yearToken) {
+      const m = monthIndexId(monthToken);
+      const y = Number(yearToken);
+      return m && y ? `${y}-${String(m).padStart(2, '0')}` : '';
+    }
+
+    function extractCustomerBillingRules(customer) {
+      const note = String(customer.catatan || '');
+      let start = '';
+      const isoStart = note.match(/mulai\s+iuran\s+(20\d{2})-(\d{1,2})/i);
+      if (isoStart) start = `${isoStart[1]}-${String(Number(isoStart[2])).padStart(2, '0')}`;
+      let m = start ? null : note.match(/mulai\s+iuran\s+([A-Za-z.]+)\s+(20\d{2})/i);
+      if (!start && !m) m = note.match(/pasang(?:\s+baru)?\s+bulan\s+([A-Za-z.]+)\s+(20\d{2})/i);
+      if (!start && !m) m = note.match(/pasang\s+bulan\s+([A-Za-z.]+)\s+(20\d{2})/i);
+      if (m) start = parseMonthYearToken(m[1], m[2]);
+
+      let freeFrom = '';
+      const free = note.match(/gratis\s+mulai\s+([A-Za-z.]+)\s+(20\d{2})/i);
+      if (free) freeFrom = parseMonthYearToken(free[1], free[2]);
+
+      let cutFrom = '', cutTo = '';
+      let leave = note.match(/cuti\s*:\s*([A-Za-z.]+)\s*[-–]\s*([A-Za-z.]+)\s+(20\d{2})/i);
+      if (leave) {
+        cutFrom = parseMonthYearToken(leave[1], leave[3]);
+        cutTo = parseMonthYearToken(leave[2], leave[3]);
+      } else {
+        leave = note.match(/cuti\s*:\s*([A-Za-z.]+)\s+(20\d{2})/i);
+        if (leave) cutFrom = cutTo = parseMonthYearToken(leave[1], leave[2]);
+      }
+
+      let stopFrom = '';
+      const stopped = note.match(/(?:diputus|putus|pemutusan)[^|;]*?(?:mulai|sejak)\s+([A-Za-z.]+)\s+(20\d{2})/i);
+      if (stopped) stopFrom = parseMonthYearToken(stopped[1], stopped[2]);
+      return { start, freeFrom, cutFrom, cutTo, stopFrom };
+    }
+
+    function monthKeyCompare(a, b) { return String(a || '').localeCompare(String(b || '')); }
+
+    function transactionMatchesCustomer(t, customer) {
+      if (!String(t.jenis || '').toUpperCase().includes('PEMASUKAN')) return false;
+      const desc = String(t.keterangan || '').toUpperCase();
+      const name = String(customer.nama || '').trim().toUpperCase();
+      if (!name) return false;
+      // Match nama sebagai frasa; transaksi historis memakai nama/kode rumah di keterangan.
+      return desc.includes(name);
+    }
+
+    function calculateCustomerPaidTotal(customer) {
+      return ALL_TX.reduce((sum, t) => transactionMatchesCustomer(t, customer) ? sum + (Number(t.nominal) || 0) : sum, 0);
+    }
+
     function normalizeCustomerDataset() {
       CLEAN_CUSTOMERS = (ALL_CUSTOMERS || []).filter(c => {
         const idStr = String(c.id || '').trim();
@@ -1903,6 +1974,8 @@
         }
         return true;
       });
+
+      CLEAN_CUSTOMERS.forEach(c => { c.totalDibayar = calculateCustomerPaidTotal(c); });
 
       const rawHeaders = (PERIOD_HEADERS && PERIOD_HEADERS.length)
         ? PERIOD_HEADERS
@@ -1997,51 +2070,28 @@
 
     function getRawSheetCellStatus(customer, periodKey, periodLabel) {
       if (!customer || !periodKey) return '-';
-      const payObj = customer.payments || {};
-      let val = payObj[periodKey];
-      const targetYM = parsePeriodToYearMonth(periodKey, periodLabel);
-      const targetYmStr = targetYM ? `${targetYM.y}-${String(targetYM.m).padStart(2, '0')}` : '';
+      const parsed = parsePeriodToYearMonth(periodKey, periodLabel);
+      if (!parsed) return '-';
+      const target = `${parsed.y}-${String(parsed.m).padStart(2, '0')}`;
+      const rules = extractCustomerBillingRules(customer);
 
-      if (val === undefined) {
-        const target = String(periodKey).trim().toLowerCase();
-        const foundKey = Object.keys(payObj).find(k => String(k).trim().toLowerCase() === target);
-        if (foundKey !== undefined) val = payObj[foundKey];
-      }
-      if ((val === undefined || String(val).trim() === '') && periodLabel) {
-        const lblTarget = String(periodLabel).trim().toLowerCase();
-        const foundLbl = Object.keys(payObj).find(k => String(k).trim().toLowerCase() === lblTarget);
-        if (foundLbl !== undefined) val = payObj[foundLbl];
-      }
-      if ((val === undefined || String(val).trim() === '') && targetYmStr) {
-        const foundYmKey = Object.keys(payObj).find(k => {
-          const p = parsePeriodToYearMonth(k, buildResolvedPeriodLabel(k, 0));
-          return p && `${p.y}-${String(p.m).padStart(2, '0')}` === targetYmStr;
-        });
-        if (foundYmKey !== undefined) val = payObj[foundYmKey];
-      }
-      const str = val === undefined || val === null ? '' : String(val).trim();
-      if (str !== '' && str !== '-' && !str.toUpperCase().includes('BELUM')) return str;
+      // Status layanan khusus mengalahkan status tagihan, sama seperti tanda manual di matriks lama.
+      if (rules.stopFrom && monthKeyCompare(target, rules.stopFrom) >= 0) return 'PUTUS';
+      if (rules.freeFrom && monthKeyCompare(target, rules.freeFrom) >= 0) return 'GRATIS';
+      if (rules.cutFrom && rules.cutTo && monthKeyCompare(target, rules.cutFrom) >= 0 && monthKeyCompare(target, rules.cutTo) <= 0) return 'CUTI';
 
-      // Cek langsung transaksi di ALL_TX (termasuk transaksi yang baru saja diinput tanpa reload)
-      if (targetYmStr && Array.isArray(ALL_TX) && ALL_TX.length) {
-        const idUp = String(customer.id || '').trim().toUpperCase();
-        const namaUp = String(customer.nama || '').trim().toUpperCase();
-        const matched = ALL_TX.some(t => {
-          const jenis = String(t.jenis || '').toUpperCase();
-          if (!jenis.includes('PEMASUKAN')) return false;
-          const mk = String(getTxBillingMonthKey(t) || '').slice(0, 7);
-          if (mk !== targetYmStr) return false;
-          const ketUp = String(t.keterangan || '').toUpperCase();
-          const escId = idUp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const escNama = namaUp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const idMatch = idUp && new RegExp('(^|[^A-Z0-9])' + escId + '([^A-Z0-9]|$)').test(ketUp);
-          const namaMatch = namaUp && new RegExp('(^|[^A-Z0-9])' + escNama + '([^A-Z0-9]|$)').test(ketUp);
-          return idMatch || namaMatch;
-        });
-        if (matched) return 'LUNAS';
-      }
+      const paid = ALL_TX.some(t => {
+        if (!transactionMatchesCustomer(t, customer)) return false;
+        const billingMonth = getTxBillingMonthKey(t);
+        return billingMonth && billingMonth.slice(0, 7) === target;
+      });
+      // Mengikuti perilaku matriks lama: pembayaran PSB yang diberi bulan tagihan juga tercatat LUNAS.
+      if (paid) return 'LUNAS';
+      if (rules.start && monthKeyCompare(target, rules.start) < 0) return '-';
 
-      return str === '' ? '-' : str;
+      const status = String(customer.status || '').toLowerCase();
+      if (status.includes('aktif') && !status.includes('non')) return 'BELUM BAYAR';
+      return '-';
     }
 
     function renderPaymentCheck() {
@@ -2141,7 +2191,8 @@
       const tarif = parseRupiahInput(document.getElementById('custTarif').value);
       const penagih = document.getElementById('custPenagih').value;
       const catatan = document.getElementById('custCatatan').value.trim();
-      if (!nama) return;
+      const mulaiIuran = document.getElementById('custMulaiIuran').value;
+      if (!nama || !mulaiIuran) { showToast('Nama dan bulan mulai iuran wajib diisi.'); return; }
 
       const btn = document.getElementById('btnSubmitCust');
       if (btn.dataset.submitting === '1') return;
@@ -2158,7 +2209,7 @@
             action: 'addCustomer',
             pin: APP_PIN,
             requestId,
-            nama, tarif, penagih, status: 'Aktif', catatan
+            nama, tarif, penagih, mulaiIuran, status: 'Aktif', catatan
           })
         });
         const json = await res.json();
@@ -2166,6 +2217,7 @@
           showToast(`Pelanggan ${json.record.id} (${nama}) berhasil ditambahkan!`);
           document.getElementById('custNama').value = '';
           document.getElementById('custCatatan').value = '';
+          document.getElementById('custMulaiIuran').value = new Date().toISOString().slice(0, 7);
           await loadData();
         } else {
           showToast(json.message || 'Gagal menambah pelanggan.');
