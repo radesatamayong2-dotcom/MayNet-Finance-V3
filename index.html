@@ -1669,7 +1669,10 @@
               status: 'AKTIF',
               timestamp: tanggal + ' 10:00:00',
               jenis, nominal, dompet, pemegangUang: holderFromWallet(dompet), pelaksana, kategori, keterangan,
-              bulan: tanggal.slice(0, 7)
+              bulan: tanggal.slice(0, 7),
+              // Simpan relasi pelanggan dan bulan tagihan juga pada data lokal browser.
+              customerId: selectedCustomerId !== 'Pelanggan Baru / Umum' ? selectedCustomerId : '',
+              bulanTagihan: currentInputType === 'pemasukan' ? document.getElementById('txBulanTagihan').value : ''
             });
 
             // Perbarui juga totalDibayar pada objek pelanggan lokal agar langsung sinkron
