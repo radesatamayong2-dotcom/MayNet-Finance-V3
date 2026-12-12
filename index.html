@@ -1188,33 +1188,67 @@
     // =========================================================================
     // LOAD DATA DARI GOOGLE SHEETS
     // =========================================================================
-    async function loadData() {
-      if (!APP_PIN) {
-        openPinModal();
-        return;
+    const MEYNET_CACHE_KEY = 'meynet_dashboard_cache_v1';
+    const MEYNET_CACHE_MAX_AGE = 6 * 60 * 60 * 1000; // cache tampilan lokal maksimal 6 jam
+
+    function renderDashboardData(data) {
+      ALL_TX = (data.transactions || []).filter(t => String(t.status || 'AKTIF').toUpperCase() === 'AKTIF');
+      ALL_CUSTOMERS = data.customers || [];
+      PERIOD_HEADERS = data.periodHeaders || [];
+
+      populateFilterDropdowns();
+      populateCustomerDropdown();
+      populatePaymentCheckMonths();
+      renderSummary();
+      renderDetailTable();
+      renderMonthlyRecap();
+      const customerSearch = document.getElementById('custSearch');
+      if (customerSearch) customerSearch.value = '';
+      renderCustomerMatrix();
+      renderPaymentCheck();
+    }
+
+    function saveDashboardCache() {
+      try {
+        sessionStorage.setItem(MEYNET_CACHE_KEY, JSON.stringify({
+          savedAt: Date.now(),
+          data: { transactions: ALL_TX, customers: ALL_CUSTOMERS, periodHeaders: PERIOD_HEADERS }
+        }));
+      } catch (e) {
+        // Cache lokal hanya untuk mempercepat tampilan; kegagalannya tidak boleh mengganggu aplikasi.
       }
+    }
+
+    function loadDashboardCache() {
+      try {
+        const raw = sessionStorage.getItem(MEYNET_CACHE_KEY);
+        if (!raw) return false;
+        const cached = JSON.parse(raw);
+        if (!cached || !cached.data || !cached.savedAt || Date.now() - cached.savedAt > MEYNET_CACHE_MAX_AGE) return false;
+        renderDashboardData(cached.data);
+        document.getElementById('syncStatus').textContent = 'Menampilkan cache sementara • memeriksa data terbaru…';
+        return true;
+      } catch (e) { return false; }
+    }
+
+    async function loadData() {
+      if (!APP_PIN) { openPinModal(); return; }
       const statusEl = document.getElementById('syncStatus');
-      statusEl.textContent = 'Menyinkronkan data dari Google Sheets...';
+      const hadCache = loadDashboardCache();
+      if (!hadCache) statusEl.textContent = 'Mengambil data dari Google Sheets…';
+      else statusEl.textContent = 'Cache ditampilkan • sinkronisasi berjalan…';
 
       const controller = new AbortController();
       const timeoutMs = 99000;
-      const timer = setTimeout(() => {
-        controller.abort('Permintaan melebihi batas waktu tunggu (45 detik).');
-      }, timeoutMs);
-
+      const timer = setTimeout(() => controller.abort('Permintaan melebihi batas waktu tunggu (99 detik).'), timeoutMs);
       try {
         const reqUrl = `${APP_URL}?action=getDashboardData&pin=${encodeURIComponent(APP_PIN)}`;
-        const res = await fetch(reqUrl, {
-          redirect: 'follow',
-          signal: controller.signal
-        });
+        const res = await fetch(reqUrl, { redirect: 'follow', signal: controller.signal, cache: 'no-store' });
+        if (!res.ok) throw new Error(`Server merespons HTTP ${res.status}.`);
         const rawText = await res.text();
         let json;
-        try {
-          json = JSON.parse(rawText);
-        } catch (parseErr) {
-          throw new Error('Respon Apps Script bukan JSON valid. Pastikan deploy Web App aksesnya "Anyone" (Siapa saja).');
-        }
+        try { json = JSON.parse(rawText); }
+        catch (parseErr) { throw new Error('Respon Apps Script bukan JSON valid. Pastikan Web App di-deploy dengan akses yang benar.'); }
 
         if (json.status !== 'success') {
           statusEl.textContent = json.message || 'Gagal autentikasi PIN';
@@ -1222,44 +1256,16 @@
           if (json.code === 'UNAUTHORIZED') openPinModal();
           return;
         }
-
-        // Seluruh kalkulasi dilakukan di browser. Hanya transaksi AKTIF yang masuk laporan.
-        ALL_TX = (json.data.transactions || []).filter(t =>
-  String(t.status || 'AKTIF').toUpperCase() === 'AKTIF' &&
-  String(t.statusLaporan || '').toUpperCase() !== 'DIKECUALIKAN'
-);
-        ALL_CUSTOMERS = json.data.customers || [];
-        PERIOD_HEADERS = json.data.periodHeaders || [];
-
-        populateFilterDropdowns();
-        populateCustomerDropdown();
-        populatePaymentCheckMonths();
-        renderSummary();
-        renderDetailTable();
-        renderMonthlyRecap();
-
-        // Cegah Chrome mengisi kolom pencarian dengan URL/autofill yang tidak relevan.
-        const customerSearch = document.getElementById('custSearch');
-        if (customerSearch) customerSearch.value = '';
-
-        renderCustomerMatrix();
-        renderPaymentCheck();
-
-        statusEl.textContent = `Tersinkron • ${ALL_TX.length} transaksi aktif • ${ALL_CUSTOMERS.length} pelanggan`; 
+        renderDashboardData(json.data || {});
+        saveDashboardCache();
+        statusEl.textContent = `Tersinkron • ${ALL_TX.length} transaksi aktif • ${ALL_CUSTOMERS.length} pelanggan`;
       } catch (err) {
-        let msg = 'Gagal terhubung ke Google Apps Script';
-        if (controller.signal.aborted) {
-          msg = typeof controller.signal.reason === 'string'
-            ? controller.signal.reason
-            : 'Koneksi dibatalkan karena waktu tunggu habis.';
-        } else if (err && err.message) {
-          msg = err.message;
-        }
-        statusEl.textContent = 'Error: ' + msg;
+        const msg = controller.signal.aborted
+          ? (typeof controller.signal.reason === 'string' ? controller.signal.reason : 'Koneksi dibatalkan karena waktu tunggu habis.')
+          : (err && err.message ? err.message : 'Gagal terhubung ke Google Apps Script');
+        statusEl.textContent = hadCache ? 'Cache sementara • sinkron gagal: ' + msg : 'Error: ' + msg;
         showToast(msg);
-      } finally {
-        clearTimeout(timer);
-      }
+      } finally { clearTimeout(timer); }
     }
 
     function getTxMonthKey(t) {
@@ -1601,6 +1607,7 @@
       renderMonthlyRecap();
       renderCustomerMatrix();
       renderPaymentCheck();
+      saveDashboardCache();
     }
 
     async function submitTransaction(e) {
@@ -1672,10 +1679,7 @@
               status: 'AKTIF',
               timestamp: tanggal + ' 10:00:00',
               jenis, nominal, dompet, pemegangUang: holderFromWallet(dompet), pelaksana, kategori, keterangan,
-              bulan: tanggal.slice(0, 7),
-              // Simpan relasi pelanggan dan bulan tagihan juga pada data lokal browser.
-              customerId: selectedCustomerId !== 'Pelanggan Baru / Umum' ? selectedCustomerId : '',
-              bulanTagihan: currentInputType === 'pemasukan' ? document.getElementById('txBulanTagihan').value : ''
+              bulan: tanggal.slice(0, 7)
             });
 
             // Perbarui juga totalDibayar pada objek pelanggan lokal agar langsung sinkron
@@ -1687,6 +1691,7 @@
             }
 
             refreshTransactionViews();
+            saveDashboardCache();
             document.getElementById('syncStatus').textContent = `Tersinkron • ${ALL_TX.length} transaksi aktif`; 
           } else {
             await loadData();
@@ -2270,7 +2275,20 @@
           document.getElementById('custNama').value = '';
           document.getElementById('custCatatan').value = '';
           document.getElementById('custMulaiIuran').value = new Date().toISOString().slice(0, 7);
-          await loadData();
+
+          // Data pelanggan baru sudah dikonfirmasi server; tambahkan ke state lokal tanpa unduh ulang seluruh database.
+          ALL_CUSTOMERS.push({
+            id: json.record.id, nama, status: 'Aktif', tarif, penagih,
+            tanggalPasang: '', mulaiIuran, biayaPasang: 0,
+            statusBiayaPasang: 'Belum Bayar', promoPasang: '',
+            riwayatStatus: [], catatan
+          });
+          normalizeCustomerDataset();
+          populateCustomerDropdown();
+          populatePaymentCheckMonths();
+          renderCustomerMatrix();
+          renderPaymentCheck();
+          saveDashboardCache();
         } else {
           showToast(json.message || 'Gagal menambah pelanggan.');
         }
